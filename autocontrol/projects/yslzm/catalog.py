@@ -84,6 +84,19 @@ JOBS = (
     TaskSpec('penglai', '画中蓬莱', 'activities', 'job', demand='window'),
     TaskSpec('brand_atlas', '品牌图鉴', 'activities', 'job'),
     TaskSpec('brand_tower', '品牌挑战', 'activities', 'job'),
+    # Requested lines (2026-12-01) without a worker flow yet report unsupported
+    # (暂无处理流程); a module replaces each placeholder once it is verified.
+    TaskSpec('collection_fashion', '收集时装奖励', 'activities', 'job'),
+    TaskSpec('activity_sign', '活动签到', 'activities', 'job', demand='window'),
+    TaskSpec('heart_gift', '心意赠礼', 'activities', 'job', demand='window'),
+    TaskSpec('balloon_gift', '砰砰寻礼', 'activities', 'job', demand='window'),
+    TaskSpec('youth_mystery', '青春迷局', 'activities', 'job', demand='window'),
+    TaskSpec('dress_story', '变装物语', 'activities', 'job', demand='window'),
+    TaskSpec('avatar_title_dots', '头像称号红点', 'activities', 'job'),
+    TaskSpec('curious_blind_box', '奇趣盲盒', 'activities', 'job', demand='window'),
+    TaskSpec('vvanna_gift', '玩呐礼包', 'activities', 'job'),
+    TaskSpec('friend_requests', '好友申请', 'activities', 'job'),
+    TaskSpec('fashion_monthly', '时尚月刊', 'activities', 'job'),
     TaskSpec('activity_discovery', '开放活动', 'activities', 'job', discovery=True),
 )
 

@@ -686,11 +686,27 @@ class ScheduledRunTests(unittest.TestCase):
                         'role': PRIVATE_MARKER,
                     },
                 ],
+                'friend_requests': [{'kind': 'friend_requests', 'status': 'cleared'}],
+                'activity_sign': [{'kind': 'activity_checkin', 'status': 'cleared'}],
+                'curious_blind_box': [{'kind': 'blind_box_coin', 'status': 'closed'}],
+                'vvanna_gift': [{'kind': 'lottery_red_envelope', 'status': 'cleared'}],
+                'heart_gift': [{'kind': 'ver_welfare', 'status': 'closed'}],
+                # Requested lines without a worker flow: unsupported, never partial.
+                **{
+                    name: [{'kind': name, 'status': 'unsupported', 'sent_actions': 0}]
+                    for name in rules.PLACEHOLDER_JOBS
+                },
             },
         }
         with patch.object(scheduled.subprocess, 'run', return_value=self.completed(summary)):
             record, path = self.run_result('activities')
         self.assertEqual(record['execution'], 'waiting')
+        for name in rules.PLACEHOLDER_JOBS:
+            self.assertEqual(
+                record['policy_jobs'][name],
+                {'status': 'unsupported', 'confirmed_actions': 0, 'sent_actions': 0},
+            )
+        self.assertNotIn('feature_problems', record)
         self.assertEqual(
             record['policy_jobs']['activity_resources'],
             {

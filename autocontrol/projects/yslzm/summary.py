@@ -926,10 +926,34 @@ PHASE_JOBS = {
         'penglai',
         'brand_atlas',
         'brand_tower',
+        'collection_fashion',
+        'activity_sign',
+        'heart_gift',
+        'balloon_gift',
+        'youth_mystery',
+        'dress_story',
+        'avatar_title_dots',
+        'curious_blind_box',
+        'vvanna_gift',
+        'friend_requests',
+        'fashion_monthly',
         'activity_discovery',
     ),
     'wardrobe': ('palette_unlock', 'qianhuan'),
 }
+# Lines the user asked for (2026-12-01) that have no flow in the worker yet:
+# yslzm business/checklist_placeholders.py reports each one unsupported. That
+# row shows on its own; it never makes the phase's implemented jobs partial.
+PLACEHOLDER_JOBS = frozenset(
+    (
+        'collection_fashion',
+        'balloon_gift',
+        'youth_mystery',
+        'dress_story',
+        'avatar_title_dots',
+        'fashion_monthly',
+    )
+)
 PHASE_SUCCESS = frozenset(
     (
         'complete',
@@ -1328,7 +1352,9 @@ def summarize_policy_phase(command, target_day, exit_code, summary):
                 and type(count) is int
                 and 0 < count <= 100000
             }
-        if status not in PHASE_SUCCESS | PHASE_WAITING:
+        if status not in PHASE_SUCCESS | PHASE_WAITING and not (
+            name in PLACEHOLDER_JOBS and status == 'unsupported'
+        ):
             problems[name] = status
     if problems:
         result['feature_problems'] = problems
