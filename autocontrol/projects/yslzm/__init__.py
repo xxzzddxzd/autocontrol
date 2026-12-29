@@ -68,6 +68,13 @@ def settled_steps(record) -> list:
         arena = goals.get('arena')
         if type(arena) is dict and arena.get('status') == 'complete':
             updates.append(('arena_daily', {'status': 'cleared'}))
+            climb = details.get('arena_climb') if type(details) is dict else None
+            if type(climb) is dict and climb.get('status') in (
+                'target_reached',
+                'unwinnable',
+                'no_higher_opponents',
+            ):
+                updates.append(('arena_climb', {'status': 'cleared'}))
         guild = goals.get('guild')
         counts = guild.get('counts') if type(guild) is dict else None
         if (

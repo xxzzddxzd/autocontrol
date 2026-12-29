@@ -669,3 +669,131 @@ def test_http_429_tells_a_used_up_quota_from_a_rate_limit(monkeypatch):
     with pytest.raises(DeliveryError) as raised:
         lark_client.request_json('POST', 'https://open.feishu.cn/x', {}, {}, 5)
     assert raised.value.code == 'rate_limited'
+
+
+# -- local-only progress saves (web board live, Feishu card refreshed on submit) ---------------
+
+
+def test_save_local_updates_board_without_calling_feishu_or_losing_binding(private):
+    write_config(private)
+    client = FakeClient()
+    card = publisher(private, client)
+    try:
+        # In-round progress saves to SQLite without calling Feishu.
+        assert card.save_local({**snapshot(1), 'display_revision': 1})
+        assert card.save_local({**snapshot(2), 'display_revision': 2})
+        assert card.flush(5)
+        assert client.sent == [] and client.updated == []
+        row = store(private).get('yslzm', '2026-11-17', 'oc_test')
+        assert row['snapshot']['tasks'][0]['current'] == 2 and row['message_id'] is None
+
+        # Round completion submits once: Feishu card is created once.
+        final_one = {**snapshot(3), 'running': False, 'display_revision': 3}
+        final_one['tasks'][0]['status'] = 'waiting'
+        assert card.submit(final_one) and card.flush(5)
+        assert len(client.sent) == 1 and client.updated == []
+        row = store(private).get('yslzm', '2026-11-17', 'oc_test')
+        assert (
+            row['message_id'] == 'om_test'
+            and row['content_hash']
+            and row['delivery_status'] == 'sent'
+        )
+
+        # Next round's local progress updates SQLite while preserving card binding & content_hash.
+        assert card.save_local({**snapshot(4), 'display_revision': 4}) and card.flush(5)
+        assert len(client.sent) == 1 and client.updated == []
+        row_mid = store(private).get('yslzm', '2026-11-17', 'oc_test')
+        assert row_mid['snapshot']['tasks'][0]['current'] == 4
+        assert row_mid['message_id'] == 'om_test'
+        assert row_mid['content_hash'] == row['content_hash']
+        assert row_mid['delivery_status'] == 'sent'
+
+        # Submitting an identical card content deduplicates cleanly without calling update_card.
+        same = {**final_one, 'display_revision': 5}
+        assert card.submit(same) and card.flush(5)
+        assert card.status['status'] == 'unchanged' and client.updated == []
+
+        # Submitting changed final state updates the card once.
+        final_two = {**final_one, 'display_revision': 6}
+        final_two['tasks'] = [{**final_one['tasks'][0], 'current': 9}]
+        assert card.submit(final_two) and card.flush(5)
+        assert len(client.sent) == 1 and len(client.updated) == 1
+        assert client.updated[0][1]['elements'][0]['content'] == '9'
+    finally:
+        card.close()
+
+
+def test_save_local_preserves_uncertain_create_recovery(private):
+    write_config(private)
+
+    class UncertainClient(FakeClient):
+        def send_card(self, chat_id, card, uuid):
+            super().send_card(chat_id, card, uuid)
+            raise DeliveryError('timeout', uncertain=True)
+
+        def find_card(self, chat_id, card, *, since):
+            return 'om_recovered'
+
+    client = UncertainClient()
+    card = publisher(private, client)
+    try:
+        assert card.submit({**snapshot(1), 'display_revision': 1}) and card.flush(5)
+        assert card.status['status'] == 'uncertain'
+        # Next round saves local progress before finishing: recovery metadata must stay intact.
+        assert card.save_local({**snapshot(2), 'display_revision': 2}) and card.flush(5)
+        row = store(private).get('yslzm', '2026-11-17', 'oc_test')
+        assert row['delivery_status'] == 'create_uncertain' and row['create_uuid']
+        assert len(client.sent) == 1 and client.updated == []
+        # Final submit recovers the existing card and updates it without sending a second card.
+        assert card.submit({**snapshot(3), 'display_revision': 3}) and card.flush(5)
+        assert len(client.sent) == 1 and client.updated[0][0] == 'om_recovered'
+    finally:
+        card.close()
+
+
+def test_save_local_is_never_pushed_on_retry_or_cards_on(private, tmp_path):
+    from autocontrol.lark.publisher import cards_switch_path, set_cards
+
+    console = tmp_path / 'console'
+    write_config(private)
+    set_cards(False, console)
+    client = FakeClient()
+    card = publisher(private, client, switch_path=cards_switch_path(console))
+    try:
+        assert card.save_local({**snapshot(1), 'display_revision': 1}) and card.flush(5)
+        assert client.sent == []
+        # Switching cards on must not push a local-only mid-round snapshot.
+        set_cards(True, console)
+        assert card.save_local({**snapshot(2), 'display_revision': 2}) and card.flush(5)
+        assert client.sent == []
+        # Only an explicit submit pushes to Feishu.
+        assert card.submit({**snapshot(3), 'display_revision': 3}) and card.flush(5)
+        assert [entry[1]['elements'][0]['content'] for entry in client.sent] == ['3']
+    finally:
+        card.close()
+
+
+def test_finished_card_skips_spinner_upload(private):
+    write_config(private)
+    client = SpinnerClient()
+    card = publisher(private, client)
+    try:
+        done = {
+            **snapshot(12),
+            'running': False,
+            'tasks': [
+                {
+                    'task_id': 'cardbook',
+                    'title': '事件簿',
+                    'phase': 'cardbook',
+                    'status': 'complete',
+                    'current': 12,
+                    'total': 12,
+                    'unit': '次',
+                }
+            ],
+        }
+        assert card.submit(done) and card.flush(5)
+        assert len(client.sent) == 1 and client.uploads == 0
+    finally:
+        card.close()

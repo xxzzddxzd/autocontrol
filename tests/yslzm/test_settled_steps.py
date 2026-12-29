@@ -184,3 +184,85 @@ def test_a_round_without_a_final_read_settles_nothing(project):
     record = {**rules.summarize('auto', DAY, 1, None), 'command': 'auto'}
     assert settled_steps(record) == []
     assert project.result_facts(record)['updates'] == []
+
+
+def test_monday_unwinnable_climb_settles_arena_and_clears_stale_failure(project):
+    projection = Projection(CATALOG, SCHEDULE, MORNING)
+    # Earlier failed round left arena_daily with trouble='failed'.
+    projection.apply_event(
+        {'kind': 'task_failed', 'phase': 'auto', 'task_id': 'arena_daily', 'status': 'failed',
+         'game_day': DAY, 'observed_at': MORNING.timestamp()}
+    )  # fmt: skip
+    finished(projection, 'arena_daily', 'prepared', NOON)
+    finished(projection, 'arena_climb', 'unwinnable', NOON, reason='higher_opponent_score')
+    assert rows(projection)['arena_daily']['trouble'] == 'failed'
+    assert (rows(projection)['arena_climb']['status'], rows(projection)['arena_climb']['reason']) == (
+        'blocked', 'higher_opponent_score',
+    )
+    native = {
+        'game_day': DAY,
+        'execution': 'partial',
+        'arena_climb': {'kind': 'arena_climb', 'status': 'unwinnable', 'reason': 'higher_opponent_score'},
+        'red_dot_sources': RED_DOTS,
+        'full_checklist_summary': {
+            'scope': 'full_daily', 'attempted': True, 'complete': False,
+            'goals': {
+                **GOALS,
+                'arena': {
+                    'status': 'complete', 'attempted': True, 'availability': 'open',
+                    'counts': {'obtained': 12, 'limit': 12, 'remaining': 0,
+                               'scheme_slots': 4, 'displayed_rank': 8, 'target_rank': 1},
+                },
+            },
+        },
+    }
+    record = {**rules.summarize('auto', DAY, 0, native), 'command': 'auto'}
+    projection.apply_result(project.result_facts(record))
+    after = rows(projection)
+    assert after['arena']['status'] == 'complete'
+    assert 'reason' not in after['arena']
+    assert after['arena']['counts']['displayed_rank'] == 8
+    assert after['arena_daily']['status'] == 'complete'
+    assert 'trouble' not in after['arena_daily']
+    assert after['arena_climb']['status'] == 'complete'
+    assert 'reason' not in after['arena_climb']
+    # Later non-auto phases do not query arena, so their unknown plan retains completion.
+    projection.apply_event({
+        'kind': 'plan', 'phase': 'craft', 'game_day': DAY, 'observed_at': NOON.timestamp() + 60,
+        'plan': {'game_day': DAY, 'full_checklist_summary': {'goals': {
+            'arena': {'status': 'unknown', 'attempted': True, 'availability': 'unknown',
+                      'counts': {'obtained': 12, 'limit': 12, 'remaining': 0}},
+        }}},
+    })
+    assert rows(projection)['arena']['status'] == 'complete'
+
+
+def test_wardrobe_harvests_when_only_unsold_or_ordinary_blocked_fashions_remain(project):
+    projection = Projection(CATALOG, SCHEDULE, NOON)
+    record = {
+        'command': 'wardrobe',
+        'game_day': DAY,
+        'execution': 'partial',
+        'finished_at': NOON.isoformat(timespec='seconds'),
+        'policy_jobs': {
+            'palette_unlock': {'status': 'blocked', 'reason': 'insufficient_materials', 'remaining_fashions': 400},
+            'qianhuan': {'status': 'blocked', 'remaining_fashions': 411, 'blocked_by_ordinary_palettes': 411},
+        },
+    }
+    projection.apply_result(project.result_facts(record))
+    after = rows(projection)
+    assert after['palette_unlock']['status'] == 'complete'
+    assert after['qianhuan']['status'] == 'complete'
+    # A real partial or uncertain outcome must NOT be harvested as complete.
+    partial_projection = Projection(CATALOG, SCHEDULE, NOON)
+    partial_record = {
+        **record,
+        'policy_jobs': {
+            'palette_unlock': {'status': 'partial', 'remaining_fashions': 5},
+            'qianhuan': {'status': 'uncertain'},
+        },
+    }
+    partial_projection.apply_result(project.result_facts(partial_record))
+    partial_after = rows(partial_projection)
+    assert partial_after['palette_unlock']['status'] == 'incomplete'
+    assert partial_after['qianhuan']['status'] == 'result_unavailable'

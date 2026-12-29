@@ -547,6 +547,8 @@ FEATURE_REASONS = frozenset(
         'all_mapped_topics_completed',
         'reachable_topics_completed',
         'reachable_topics_claimable',
+        'higher_opponent_score',
+        'previously_failed_opponents',
     )
 )
 
@@ -564,6 +566,12 @@ def server_observation_details(summary):
             'no_current_topic',
             'no_coin_reward',
             'topic_list_incomplete',
+            'target_reached',
+            'unwinnable',
+            'no_higher_opponents',
+            'battle_confirmed',
+            'purchase_confirmed',
+            'refresh_confirmed',
         )
     )
     for key in (
@@ -573,6 +581,7 @@ def server_observation_details(summary):
         'red_dot_sources',
         'daily_execution',
         'daily_reward_collection',
+        'arena_climb',
     ):
         source = summary.get('member_reward_status' if key == 'member_rewards' else key)
         if key in ('daily_execution', 'daily_reward_collection') and type(source) is list:
@@ -934,6 +943,8 @@ PHASE_JOBS = {
         'dress_story',
         'avatar_title_dots',
         'curious_blind_box',
+        'travel_cat',
+        'hunt_treasure',
         'vvanna_gift',
         'friend_requests',
         'fashion_monthly',

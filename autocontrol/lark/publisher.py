@@ -1,10 +1,12 @@
 """Best-effort, latest-only delivery of one card per (project, service day, chat).
 
 Execution never waits on, or fails because of, notifications: :meth:`submit`
-only keeps the newest snapshot per day in memory. One daemon thread lazily
-loads the private bot config and SQLite bindings (reloading them when the
-config file changes), renders, and creates or updates the day's card. After a
-failure only the newest snapshot of each day is retried, with backoff.
+only keeps the newest snapshot per day in memory for Feishu delivery, while
+:meth:`save_local` persists in-round progress to SQLite for the web board
+without calling Feishu. One daemon thread lazily loads the private bot config
+and SQLite bindings (reloading them when the config file changes), renders, and
+creates or updates the day's card. After a failure only the newest submitted
+snapshot of each day is retried, with backoff.
 
 Card identity is made idempotent with a stable per-day UUID: an uncertain
 create is resolved from chat history or the same UUID inside the server's
@@ -157,6 +159,21 @@ def is_older(snapshot, previous) -> bool:
     return incoming is not None and existing is not None and incoming < existing
 
 
+def _is_running(snapshot) -> bool:
+    """True when the snapshot still shows an active round, phase or task."""
+    if not isinstance(snapshot, dict):
+        return False
+    if snapshot.get('running'):
+        return True
+    for key in ('phases', 'tasks'):
+        rows = snapshot.get(key)
+        if isinstance(rows, list) and any(
+            isinstance(row, dict) and row.get('status') == 'running' for row in rows
+        ):
+            return True
+    return False
+
+
 @contextmanager
 def delivery_lock(directory):
     """Serialize card delivery across daemon and manual processes (transport only)."""
@@ -202,6 +219,7 @@ class CardPublisher:
         self._quota_until = 0.0
         self._quota_memory = False
         self._board_store = None
+        self._local_chat = None  # (config signature, chat_id) for local-only saves
         self.render = render
         self.sanitize = sanitize
         self.config_path = (
@@ -216,7 +234,8 @@ class CardPublisher:
         self.uuid_namespace = uuid_namespace
         self._cond = threading.Condition()
         self._latest: OrderedDict = OrderedDict()  # newest snapshot per day (re-offered on retry)
-        self._pending: OrderedDict = OrderedDict()  # days awaiting an attempt
+        self._pending: OrderedDict = OrderedDict()  # days awaiting a Feishu delivery attempt
+        self._local_pending: OrderedDict = OrderedDict()  # days awaiting a local-only board save
         self._failed: set = set()  # days whose newest snapshot is not delivered yet
         self._last_attempt: dict = {}
         self._failures = 0
@@ -239,27 +258,51 @@ class CardPublisher:
         with self._cond:
             return {**self._status, 'pending': len(self._pending), 'busy': self._busy}
 
-    def submit(self, snapshot) -> bool:
-        """Remember the newest display for its day. Never blocks, never raises."""
+    def _clean_snapshot(self, snapshot):
         try:
             clean = self.sanitize(snapshot)
             key = clean['project'], clean['service_day']
             if not all(isinstance(value, str) and value for value in key):
-                return False
+                return None
+            return key, clean
         except Exception:
+            return None
+
+    def submit(self, snapshot) -> bool:
+        """Remember the newest display for its day and queue a card refresh. Never blocks or raises."""
+        parsed = self._clean_snapshot(snapshot)
+        if parsed is None:
             return False
+        key, clean = parsed
         with self._cond:
             if self._stopping:
                 return False
             self._latest[key] = clean
             self._latest.move_to_end(key)
             self._pending[key] = clean
+            self._local_pending.pop(key, None)
             # A long outage must not grow memory: this is a display cache, not
             # a business recovery queue.
             while len(self._latest) > self.max_days:
                 oldest, _ = self._latest.popitem(last=False)
                 self._pending.pop(oldest, None)
                 self._failed.discard(oldest)
+            self._cond.notify_all()
+        return True
+
+    def save_local(self, snapshot) -> bool:
+        """Save the newest display locally for the web board only (no Feishu call). Never blocks."""
+        parsed = self._clean_snapshot(snapshot)
+        if parsed is None:
+            return False
+        key, clean = parsed
+        with self._cond:
+            if self._stopping:
+                return False
+            self._local_pending[key] = clean
+            self._local_pending.move_to_end(key)
+            while len(self._local_pending) > self.max_days:
+                self._local_pending.popitem(last=False)
             self._cond.notify_all()
         return True
 
@@ -274,7 +317,7 @@ class CardPublisher:
             with self._cond:
                 self._force = True
                 self._cond.notify_all()
-                while self._pending or self._busy:
+                while self._pending or self._local_pending or self._busy:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         return False
@@ -308,11 +351,11 @@ class CardPublisher:
             self._status = {'status': status, 'error_code': error_code, 'api_code': api_code}
 
     def _next_job(self):
-        """Wait for the next (key, snapshot) to deliver; ``None`` when stopping."""
+        """Wait for the next ``(key, snapshot, remote)`` job; ``None`` when stopping."""
         with self._cond:
             while True:
                 now = time.monotonic()
-                if self._stopping and not self._pending:
+                if self._stopping and not self._pending and not self._local_pending:
                     return None
                 if self._retry_at > now and self._config_signature() != self._failed_signature:
                     # The bot config was edited during a backoff: try at once.
@@ -322,9 +365,9 @@ class CardPublisher:
                     self._failed &= set(self._latest)
                     for key in self._failed:
                         self._pending.setdefault(key, self._latest[key])
+                wait = 0.0
                 if self._pending:
                     key = next(iter(self._pending))
-                    wait = 0.0
                     if not self._force and not self._stopping:
                         wait = max(
                             self._retry_at - now,
@@ -335,9 +378,18 @@ class CardPublisher:
                         self._busy = True
                         if not self._pending:
                             self._force = False
-                        return key, snapshot
+                        return key, snapshot, True
+                local_key = next(
+                    (key for key in self._local_pending if key not in self._pending), None
+                )
+                if local_key is not None:
+                    snapshot = self._local_pending.pop(local_key)
+                    self._busy = True
+                    return local_key, snapshot, False
+                if self._pending:
                     self._cond.wait(min(wait, 5.0))
                     continue
+                self._force = False
                 self._cond.wait(min(5.0, max(0.05, self._retry_at - now)) if self._failed else None)
 
     def _work(self):
@@ -345,7 +397,17 @@ class CardPublisher:
             job = self._next_job()
             if job is None:
                 return
-            key, snapshot = job
+            key, snapshot, remote = job
+            if not remote:
+                try:
+                    self._deliver_local(snapshot)
+                except Exception:
+                    pass
+                finally:
+                    with self._cond:
+                        self._busy = False
+                        self._cond.notify_all()
+                continue
             delivered = False
             try:
                 delivered = self._deliver(snapshot)
@@ -486,6 +548,37 @@ class CardPublisher:
             self._icons, self._icons_retry_at = {}, now + 3600.0
         return self._icons
 
+    def _local_target(self):
+        """``(store, chat_id)`` for local board writes without contacting Feishu."""
+        signature = self._config_signature()
+        backend = self._backend
+        if backend is not None and backend[0] == signature:
+            return backend[1], backend[3]
+        if self._board_store is None:
+            self._board_store = BoardStore(self.db_path, sanitize=self.sanitize)
+        if self._local_chat is not None and self._local_chat[0] == signature:
+            chat_id = self._local_chat[1]
+        else:
+            try:
+                chat_id = load_config(self.config_path).get('chat_id') or 'local'
+            except DeliveryError:
+                chat_id = 'local'
+            self._local_chat = (signature, chat_id)
+        return self._board_store, chat_id
+
+    def _deliver_local(self, snapshot) -> None:
+        """Save in-round progress locally for the web board without touching card bindings."""
+        store, chat_id = self._local_target()
+        project, day = snapshot['project'], snapshot['service_day']
+        with delivery_lock(store.path.parent):
+            try:
+                row = store.get(project, day, chat_id) or {}
+            except ValueError:
+                chat_id = 'local'
+                row = store.get(project, day, chat_id) or {}
+            if not is_older(snapshot, row.get('snapshot')):
+                store.save(project, day, chat_id, snapshot=snapshot)
+
     def _save_for_board(self, snapshot) -> None:
         """Save the display without any bot (no config, or a broken one)."""
         try:
@@ -518,7 +611,7 @@ class CardPublisher:
         if client is None:
             return self._keep_local(store, chat_id, snapshot)
         project, day = snapshot['project'], snapshot['service_day']
-        icons = self._card_icons(client)
+        icons = self._card_icons(client) if _is_running(snapshot) else {}
         try:
             card = self.render(snapshot, icons=icons) if icons else self.render(snapshot)
             canonical = json.dumps(card, ensure_ascii=False, sort_keys=True, separators=(',', ':'))

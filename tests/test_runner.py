@@ -20,18 +20,21 @@ class Publisher:
     def __init__(self, private):
         self.private = private
         self.snapshots = []
+        self.local_snapshots = []
         self.flushes = 0
 
     def submit(self, snapshot):
         self.snapshots.append(snapshot)
         return True
 
+    def save_local(self, snapshot):
+        self.local_snapshots.append(snapshot)
+        return True
+
     def flush(self, timeout):
         self.flushes += 1
-        # The plan is delivered before a game session exists; the final delivery
-        # happens after even the round lock was released.
-        lock = 'state/runtime.lock' if self.flushes == 1 else 'round.lock'
-        os.close(locks.acquire(self.private / lock))
+        # Network delivery happens after the round finishes and releases round.lock.
+        os.close(locks.acquire(self.private / 'round.lock'))
         return True
 
 
@@ -88,7 +91,7 @@ def test_unconfirmed_phases_are_never_replayed(project, private):
         assert result['code'] == 1
 
 
-def test_plan_is_delivered_before_the_worker_reads_the_server(project, private):
+def test_feishu_card_refreshes_once_after_the_round_completes(project, private):
     publisher, order = Publisher(private), []
     original = publisher.flush
 
@@ -100,7 +103,9 @@ def test_plan_is_delivered_before_the_worker_reads_the_server(project, private):
 
     def worker(argv, **kwargs):
         order.append('worker_started')
-        before = tasks(publisher.snapshots[0])
+        # Local board has the initial running state; Feishu card is not pushed yet.
+        assert publisher.snapshots == []
+        before = tasks(publisher.local_snapshots[0])
         assert before['arena']['status'] == 'not_started'
         kwargs['on_event'](
             {
@@ -116,24 +121,31 @@ def test_plan_is_delivered_before_the_worker_reads_the_server(project, private):
                 },
             }
         )
+        assert publisher.snapshots == []
         return subprocess.CompletedProcess(argv, 0, stdout=b'{}\n')
 
     with patch('autocontrol.projects.yslzm.run_streamed', side_effect=worker):
         result = runner(project, publisher).run_once(
             observe_only=True, now=datetime.fromisoformat('2026-11-17T10:00:00+08:00')
         )
-    assert order[:2] == ['card_delivered', 'worker_started']
-    assert tasks(publisher.snapshots[-1])['arena']['status'] == 'complete'
+    assert order == ['worker_started', 'card_delivered']
+    assert len(publisher.snapshots) == 1 and publisher.flushes == 1
+    assert not publisher.snapshots[0]['running']
+    assert tasks(publisher.snapshots[0])['arena']['status'] == 'complete'
     assert {s['service_day'] for s in publisher.snapshots} == {'2026-11-17'}
     assert result['status'] == 'observed' and result['code'] == 0
 
 
-def test_failed_initial_notification_cannot_block_execution(project, private):
+def test_failed_notification_cannot_block_execution(project, private):
     publisher, called = Publisher(private), []
+
+    def broken_local(snapshot):
+        raise RuntimeError('local board unavailable')
 
     def broken(timeout):
         raise RuntimeError('notification transport unavailable')
 
+    publisher.save_local = broken_local
     publisher.flush = broken
 
     def run(phase, day, **kwargs):
@@ -143,7 +155,8 @@ def test_failed_initial_notification_cannot_block_execution(project, private):
     with patch('autocontrol.projects.yslzm.run_scheduled', side_effect=run):
         result = runner(project, publisher).run_once()
     assert called == list(PHASES)
-    assert result['initial_delivery']['status'] == 'failed'
+    assert len(publisher.snapshots) == 1
+    assert result['delivery']['status'] == 'failed'
 
 
 def test_saved_success_restores_display_but_never_skips_business(project, private):
@@ -327,9 +340,10 @@ def test_shared_round_finishes_each_phase_as_the_worker_reports_it(project, priv
     def run_round(phases, day, *, on_phase, **kwargs):
         rounds.append(phases)
         for phase in phases:
-            before = len(publisher.snapshots)
+            before = len(publisher.local_snapshots)
             on_phase(phase, _record(phase, day))
-            assert len(publisher.snapshots) > before  # the card updates per phase
+            assert len(publisher.local_snapshots) > before  # local board updates per phase
+            assert publisher.snapshots == []  # Feishu card waits until the round finishes
         return phases
 
     with patch('autocontrol.projects.yslzm.run_round', side_effect=run_round), patch(
@@ -337,6 +351,8 @@ def test_shared_round_finishes_each_phase_as_the_worker_reports_it(project, priv
     ):
         result = runner(project, publisher).run_once()
     assert rounds == [PHASES] and single == []
+    assert len(publisher.snapshots) == 1 and publisher.flushes == 1
+    assert not publisher.snapshots[0]['running']
     assert result['code'] == 0 and result['status'] == 'finished' and result['phases'] == 5
 
 
@@ -552,3 +568,103 @@ def test_a_slot_time_that_passed_during_a_long_round_is_reported_missed(project,
                                                      '2026-11-17T14:05:00+08:00')])  # fmt: skip
     ran = RoundRunner(project, Publisher(private), now=NOW, metrics=covered)
     assert ran.missed_slots(_at('13:15'), _at('14:14')) == ()  # this window already ran
+
+
+def test_real_publisher_updates_feishu_once_per_round_while_keeping_local_board_live(
+    project, private
+):
+    import time
+
+    from autocontrol.lark.publisher import CardPublisher
+
+    config = private / 'lark_app.json'
+    config.write_text(
+        json.dumps({'app_id': 'cli_test', 'app_secret': 'test_only_secret', 'chat_id': 'oc_test'})
+    )
+    config.chmod(0o600)
+
+    class FakeClient:
+        def __init__(self):
+            self.sent, self.updated, self.uploads = [], [], []
+
+        def send_card(self, chat_id, card, uuid):
+            self.sent.append((chat_id, card, uuid))
+            return 'om_test'
+
+        def update_card(self, message_id, card):
+            self.updated.append((message_id, card))
+
+        def upload_image(self, data, filename, content_type):
+            self.uploads.append(filename)
+            return 'img_spinner'
+
+    client = FakeClient()
+    card_publisher = CardPublisher(
+        private, project.render, project.sanitize, client_factory=lambda cfg: client, min_interval=0
+    )
+    mid_round_seen = []
+    round_num = [0]
+
+    def run(phase, day, **kwargs):
+        emit = kwargs['on_event']
+        if phase == 'cardbook':
+            emit({'kind': 'task_started', 'phase': phase, 'task_id': 'cardbook'})
+            emit(
+                {
+                    'kind': 'task_progress',
+                    'phase': phase,
+                    'task_id': 'cardbook',
+                    'current': 3,
+                    'total': 13,
+                    'unit': '派遣',
+                }
+            )
+            emit(
+                {
+                    'kind': 'task_finished',
+                    'phase': phase,
+                    'task_id': 'cardbook',
+                    'status': 'waiting',
+                    'current': 3,
+                    'total': 13,
+                    'unit': '派遣',
+                }
+            )
+        elif phase == 'auto':
+            emit({'kind': 'task_started', 'phase': phase, 'task_id': 'arena'})
+            # Wait briefly for the background local save; Feishu must still have no mid-round calls.
+            deadline = time.monotonic() + 2.0
+            saved = None
+            while time.monotonic() < deadline:
+                saved = BoardStore.latest_snapshot(project.board_db, 'yslzm', day)
+                if saved and saved.get('running'):
+                    break
+                time.sleep(0.01)
+            mid_round_seen.append(
+                (bool(saved and saved.get('running')), len(client.sent), len(client.updated))
+            )
+            status = 'complete' if round_num[0] == 2 else 'incomplete'
+            emit({'kind': 'task_finished', 'phase': phase, 'task_id': 'arena', 'status': status})
+        return {'command': phase, 'game_day': day, 'execution': 'partial', 'exit_code': 0}, None
+
+    try:
+        with patch('autocontrol.projects.yslzm.run_scheduled', side_effect=run):
+            round_num[0] = 1
+            first = RoundRunner(project, card_publisher, now=NOW).run_once(now=NOW)
+            assert first['delivery']['status'] == 'sent'
+            assert len(client.sent) == 1 and len(client.updated) == 0
+            assert not BoardStore.latest_snapshot(project.board_db, 'yslzm', '2026-11-17')[
+                'running'
+            ]
+
+            round_num[0] = 2
+            second = RoundRunner(project, card_publisher, now=_at('13:15')).run_once(
+                now=_at('13:15')
+            )
+            assert second['delivery']['status'] == 'sent'
+            assert len(client.sent) == 1 and len(client.updated) == 1
+    finally:
+        card_publisher.close()
+
+    assert mid_round_seen == [(True, 0, 0), (True, 1, 0)]
+    assert client.uploads == []  # finished cards never need the animated spinner uploaded

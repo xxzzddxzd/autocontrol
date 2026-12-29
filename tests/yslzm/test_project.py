@@ -95,6 +95,7 @@ def test_full_round_with_a_real_child_updates_one_card(project, private):
     runner = RoundRunner(project, publisher, now='2026-11-17T09:20:00+08:00')
     result = runner.run_once(now=project.schedule.local('2026-11-17T09:20:00+08:00'))
     assert result['status'] == 'finished'
+    assert len(publisher.snapshots) == 1
     final = publisher.snapshots[-1]
     rows = {row['task_id']: row for row in final['tasks']}
     assert rows['arena']['status'] == 'complete'
@@ -116,6 +117,7 @@ def test_read_only_discovery_with_a_real_child(project):
         observe_only=True, now=project.schedule.local('2026-11-17T05:01:00+08:00')
     )
     assert (result['status'], result['code']) == ('observed', 0)
+    assert len(publisher.snapshots) == 1
     final = publisher.snapshots[-1]
     assert next(row for row in final['tasks'] if row['task_id'] == 'arena')['status'] == 'complete'
     assert final['phases'] == [{'phase': 'status', 'title': '计划读取', 'status': 'complete'}]

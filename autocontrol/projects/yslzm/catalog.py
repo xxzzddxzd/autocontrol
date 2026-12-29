@@ -94,6 +94,10 @@ JOBS = (
     TaskSpec('dress_story', '变装物语', 'activities', 'job', demand='window'),
     TaskSpec('avatar_title_dots', '头像称号红点', 'activities', 'job'),
     TaskSpec('curious_blind_box', '奇趣盲盒', 'activities', 'job', demand='window'),
+    # 灵狐游虹野 (2026-12-15): yslzm business/activity_travel_cat.py.
+    TaskSpec('travel_cat', '灵狐游虹野', 'activities', 'job', demand='window'),
+    # 碧海心愿瓶 (2026-12-18): yslzm business/activity_hunt_treasure.py.
+    TaskSpec('hunt_treasure', '碧海心愿瓶', 'activities', 'job', demand='window'),
     TaskSpec('vvanna_gift', '玩呐礼包', 'activities', 'job'),
     TaskSpec('friend_requests', '好友申请', 'activities', 'job'),
     TaskSpec('fashion_monthly', '时尚月刊', 'activities', 'job'),
@@ -169,7 +173,8 @@ STATUS_GROUPS = {
         insufficient_materials insufficient_stamina insufficient_vigor insufficient_activity_money
         insufficient_recommended_score no_material_route no_sweep_route story_execution_unavailable
         no_native_shop_route quota_cap material_shop_mapping_unknown restriction_unknown
-        restriction_unsupported score_insufficient entitlement_unavailable insufficient_resources'''.split(),
+        restriction_unsupported score_insufficient entitlement_unavailable insufficient_resources
+        unwinnable no_higher_opponents'''.split(),
     'unsupported': ('unsupported', 'unsupported_activity_identity'),
     'failed': ('failed', 'rejected'),
     # The worker reports these when it cannot know the outcome; never success.
@@ -279,6 +284,10 @@ REASONS = {
     'cardbook_state_query_failed': '读取事件簿状态失败',
     'completed_observation_retained': '本日已确认完成；本次未返回新状态',
     'quota_cap': '今日次数已达上限',
+    'higher_opponent_score': '前方对手分数更高，已停止冲榜',
+    'previously_failed_opponents': '前方对手此前未胜，已停止冲榜',
+    'unwinnable': '当前无法战胜更高排名对手，已停止冲榜',
+    'no_higher_opponents': '当前无更高排名对手可挑战',
 }  # fmt: skip
 SHORT_REASONS = {
     'insufficient_currency': '货币不足', 'insufficient_gold': '金币不足',
@@ -290,6 +299,10 @@ SHORT_REASONS = {
     'no_material_route': '缺少材料路线', 'no_sweep_route': '缺少扫荡路线',
     'story_execution_unavailable': '剧情待推进',
     'daily_growth_complete': '今日已成长',
+    'higher_opponent_score': '前方对手分数更高',
+    'previously_failed_opponents': '前方对手未胜',
+    'unwinnable': '前方对手更强',
+    'no_higher_opponents': '无更高对手',
 }  # fmt: skip
 REQUEST_PROBLEMS = (
     'request_result_missing', 'request_result_unavailable', 'request_already_sent',
@@ -327,5 +340,7 @@ CATALOG = Catalog(
         'endorsement': (),
         'endorsement_maintenance': (),
         'main_story_crafting': ('waiting_for_stamina', 'insufficient_stamina'),
+        'palette_unlock': ('blocked',),
+        'qianhuan': ('blocked',),
     },
 )

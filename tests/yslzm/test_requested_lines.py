@@ -51,6 +51,8 @@ def test_unsupported_shows_as_no_flow_and_never_as_waiting_for_a_round():
                     {'kind': 'activity_checkin', 'status': 'cleared', 'cleared': 7},
                 ],
                 'curious_blind_box': [{'kind': 'blind_box_coin', 'status': 'closed'}],
+                'travel_cat': [{'kind': 'travel_cat', 'status': 'closed'}],
+                'hunt_treasure': [{'kind': 'hunt_treasure', 'status': 'closed'}],
                 'vvanna_gift': [{'kind': 'lottery_red_envelope', 'status': 'cleared'}],
                 'heart_gift': [{'kind': 'ver_welfare', 'status': 'closed'}],
             },

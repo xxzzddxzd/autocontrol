@@ -87,6 +87,8 @@ PHASES = frozenset(
         'dress_story',
         'avatar_title_dots',
         'curious_blind_box',
+        'travel_cat',
+        'hunt_treasure',
         'vvanna_gift',
         'friend_requests',
         'fashion_monthly',
@@ -105,7 +107,7 @@ KINDS = FEATURES | frozenset(
     endorsement_income endorsement_income_upgrade endorsement_income_building
     arena_upload arena_buy arena_challenge arena_skip arena_refresh arena_recommendation
     cardbook_daily cardbook_reward cardbook_dispatch cardbook_refresh
-    pet_care pet_wake pet_home pet_food_supply pet_food_stock pet_feed_home pet_toilet pet_wake_home
+    pet_care pet_wake pet_take_home pet_cure pet_home pet_food_supply pet_food_stock pet_feed_home pet_toilet pet_wake_home pet_take_home_home pet_cure_home
     ui_coin_reward ui_coin daily_publicity daily_gameplay task_reward chest
     stage_first_clear plant_tree plant_tree_reward astrology_spin astrology_reward astrology_attempt_reward
     bear_buy bear_sell bear_home_entry bear_home_query bear_home_brief bear_welcome bear_daily_coupons bear_shop bear_store bear_trade_followup
@@ -124,7 +126,7 @@ ERRORS = frozenset(
 STAGES = frozenset(
     '''
     state_read eligibility dispatch response session_recovery handler discovery home_entry food_supply
-    pet_care pet_wake toilet_query salary_collect quick_start quick_finish income_upgrade income_building
+    pet_care pet_wake pet_take_home pet_cure toilet_query salary_collect quick_start quick_finish income_upgrade income_building
     arena_state_query arena_setup arena_buy arena_challenge arena_refresh cardbook_state_query
     topic_catalog topic_discovery task_snapshot task_eligibility daily_execution daily_reward_collection
     accept award query setup claim purchase sweep craft unlock
@@ -178,6 +180,7 @@ FIRST_CLEAR_MISSING = {
     'native_vvanna_phase_task_configuration': '玩呐阶段任务配置不完整',
     'native_one_card_correction_evidence': '未取得玩呐单卡调整所需状态',
     'vvanna_outfit_objective_verification': '当前搭配尚未满足玩呐目标条件',
+    'native_vvanna_complete_outfit_objectives': '当前衣橱未找到满足全部玩呐条件的合规搭配',
     'native_vvanna_phase_correction_loadout': '未取得玩呐阶段调整搭配',
     'native_mixed_tag_count_correction_evidence': '未取得玩呐混合标签调整所需状态',
     'bounded_vvanna_outfit_progress': '玩呐搭配进度超出当前处理范围',
@@ -251,6 +254,8 @@ REASONS = (
     red_envelope_result_unavailable red_envelope_receipt_missing red_envelope_quota_change_missing
     red_envelope_resource_delta_mismatch red_envelope_gold_credit_missing red_envelope_dispatch_failed
     pet_wake_state_missing pet_wake_target_mismatch
+    pet_take_home_state_missing pet_take_home_target_mismatch
+    pet_cure_state_missing pet_cure_target_mismatch pet_cure_chestnut_debit_missing
     astrology_attempt_mapping_unavailable astrology_attempt_template_unsupported astrology_attempt_state_unavailable
     astrology_attempt_state_changed astrology_attempt_result_unavailable
     activity_conditions_missing activity_period_ambiguous reputation_snapshot_missing reputation_balance_invalid
@@ -300,6 +305,8 @@ PROOF_PARTS = frozenset(
         'material_debit',
         'output_gain',
         'pet_awake_state',
+        'pet_take_home_state',
+        'pet_cure_state',
         'cake',
         'coupons',
         'ownership',
@@ -843,7 +850,7 @@ def _issue(feature, source):
             stage = 'income_upgrade'
         elif kind == 'endorsement_income_building':
             stage = 'income_building'
-        elif kind in ('pet_food_stock', 'pet_feed_home', 'pet_wake_home', 'pet_toilet'):
+        elif kind in ('pet_food_stock', 'pet_feed_home', 'pet_wake_home', 'pet_take_home_home', 'pet_cure_home', 'pet_toilet'):
             stage = 'state_read'
             category = 'read_failed'
         elif kind == 'pet_home':
@@ -994,6 +1001,8 @@ def extract_diagnostics(report):
                     pets[care] += 1
                 elif type(source.get('feature')) is str and source['feature'] in (
                     'pet_wake',
+                    'pet_take_home',
+                    'pet_cure',
                     'pet_food_supply',
                 ):
                     pets[source['feature']] += 1
@@ -1096,7 +1105,7 @@ def extract_diagnostics(report):
         result['confirmed_pet_counts'] = {
             k: v
             for k, v in report['confirmed_pet_counts'].items()
-            if k in CARE | {'pet_wake', 'pet_food_supply'} and number(v) is not None
+            if k in CARE | {'pet_wake', 'pet_take_home', 'pet_cure', 'pet_food_supply'} and number(v) is not None
         }
     if tasks:
         result['task_results'] = tasks

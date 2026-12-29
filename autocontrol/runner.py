@@ -1,8 +1,9 @@
-"""One round for one project: publish the plan, run the phases, close the board.
+"""One round for one project: run the phases, keep the local board current, refresh the card once.
 
-Display state never authorizes or skips a game action. The fixed plan is
-published (with a bounded wait) before the worker starts, and a notification
-or metrics outage can never prevent authorized execution.
+Display state never authorizes or skips a game action. Progress during the
+round is saved locally for the web board without calling Feishu; once the
+entire round finishes, the Feishu card is refreshed once with the final state.
+A notification or metrics outage can never prevent authorized execution.
 """
 
 from __future__ import annotations
@@ -68,11 +69,12 @@ class RoundRunner:
         # Times the last round's phases reported that passed during it (take_overdue).
         self.overdue: tuple[float, ...] = ()
         self._events = 0
+        self._revision = 0
         self.round_id = None
 
     # -- board plumbing ------------------------------------------------------
 
-    def _publish(self, view=None) -> None:
+    def _publish(self, view=None, *, lark: bool = True) -> None:
         try:
             snapshot = (view or self.projection).snapshot()
             phases = snapshot.get('phases', ())
@@ -80,8 +82,14 @@ class RoundRunner:
                 row.get('status') in ('failed', 'result_unavailable') for row in phases
             ):
                 return
-            snapshot['display_revision'] = time.time_ns()
-            self.publisher.submit(snapshot)
+            self._revision = max(time.time_ns(), self._revision + 1)
+            snapshot['display_revision'] = self._revision
+            if lark:
+                self.publisher.submit(snapshot)
+            else:
+                save = getattr(self.publisher, 'save_local', None)
+                if save is not None:
+                    save(snapshot)
         except Exception:
             pass
 
@@ -111,7 +119,7 @@ class RoundRunner:
         day = plan.get('game_day') if type(plan) is dict else event.get('game_day')
         view = self._view(day)
         view.apply_event(event)
-        self._publish(view)
+        self._publish(view, lark=False)
 
     # -- metrics -------------------------------------------------------------------
 
@@ -384,10 +392,7 @@ class RoundRunner:
         )
         if observe_only:
             self.projection.apply_event({'kind': 'phase_started', 'phase': project.status_phase})
-        self._publish()
-        clock = time.monotonic()
-        initial_delivery = self._flush()
-        initial_ms = int((time.monotonic() - clock) * 1000)
+        self._publish(lark=False)
         code, count = 0, 0
         status = 'observed' if observe_only else 'finished'
         try:
@@ -414,8 +419,6 @@ class RoundRunner:
             'code': code,
             'service_day': self.projection.day,
             'phases': count,
-            'initial_delivery': initial_delivery,
-            'initial_delivery_ms': initial_ms,
         }
 
     def _record_task_days(self, view) -> None:
@@ -496,10 +499,11 @@ class RoundRunner:
     def _run_shared(self, day, names, scope, state) -> tuple:
         """Run the round in one worker that shares its logins.
 
-        Each phase is finished on the card and in the metrics as soon as the
-        worker reports it. Returns the phases it never reached; they then run
-        on their own, as before. A phase that may have started is always
-        reported by the worker side, so nothing is replayed.
+        Each phase is recorded on the local board and in the metrics as soon as
+        the worker reports it; the Feishu card refreshes once when the whole
+        round ends. Returns the phases it never reached; they then run on their
+        own, as before. A phase that may have started is always reported by the
+        worker side, so nothing is replayed.
         """
         pending = list(names)
 
@@ -549,7 +553,6 @@ class RoundRunner:
         view.apply_result(project.result_facts(record))
         if self._sent_nothing(record):
             view.keep_known()
-        self._publish(view)
         self._record('record_phase', self._phase_row(name, record, 'execute', self._events, view))
         try:
             code = project.exit_code(record)
@@ -563,10 +566,9 @@ class RoundRunner:
         ):
             # A successful run covers the slot window it started in.
             view.mark_slot(name, record.get('started_at') or project.schedule.now())
-            self._publish(view)  # fmt: skip
         elif code and name in project.schedule.slot_map and not project.is_busy(record):
             view.mark_slot(name, record.get('started_at') or project.schedule.now(), failed=True)
-            self._publish(view)
+        self._publish(view, lark=False)
         if project.is_busy(record):
             # Yield to a manual command instead of competing for the account.
             state['busy'] = True

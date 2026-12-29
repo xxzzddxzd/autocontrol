@@ -689,6 +689,8 @@ class ScheduledRunTests(unittest.TestCase):
                 'friend_requests': [{'kind': 'friend_requests', 'status': 'cleared'}],
                 'activity_sign': [{'kind': 'activity_checkin', 'status': 'cleared'}],
                 'curious_blind_box': [{'kind': 'blind_box_coin', 'status': 'closed'}],
+                'travel_cat': [{'kind': 'travel_cat', 'status': 'waiting', 'arrives_in_minutes': 12}],
+                'hunt_treasure': [{'kind': 'hunt_treasure', 'status': 'daily_limit_complete'}],
                 'vvanna_gift': [{'kind': 'lottery_red_envelope', 'status': 'cleared'}],
                 'heart_gift': [{'kind': 'ver_welfare', 'status': 'closed'}],
                 # Requested lines without a worker flow: unsupported, never partial.
