@@ -18,4 +18,4 @@ lark_app.json
 examples/demo_worker/state.json
 
 # Rust build output
-rust/target/
+/target/

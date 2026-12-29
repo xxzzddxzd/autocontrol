@@ -1,4 +1,4 @@
-"""Regenerate ``autocontrol/board/assets/spinner.webp`` (development only; needs Pillow).
+"""Regenerate ``assets/spinner.webp`` (development only; needs Pillow).
 
 The running icon is drawn to the Feishu icon library's ring geometry so it sits
 with ``ellipse_outlined`` and friends: a 56 px canvas, outer radius 26, stroke
@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw
 BLUE = (0x33, 0x70, 0xFF)
 CANVAS, CENTER, OUTER, STROKE, SPAN = 56, 28.0, 26.0, 4.8, 250
 SCALE, STEPS, MS = 8, 36, 30
-TARGET = Path(__file__).resolve().parents[1] / 'autocontrol' / 'board' / 'assets' / 'spinner.webp'
+TARGET = Path(__file__).resolve().parents[1] / 'assets' / 'spinner.webp'
 
 
 def frame(start: float) -> Image.Image:
